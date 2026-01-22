@@ -1,0 +1,146 @@
+# Basilisk II libretro Makefile for SF2000
+# Macintosh 68k emulator ported from PSP
+# Based on AtariST/UAE4ALL SF2000 Makefile pattern
+
+NAME    = basilisk
+O       = o
+RM      = rm -f
+
+# SF2000 platform - MIPS32 bare metal
+ifeq ($(platform), sf2000)
+    TARGET := $(NAME)_libretro_$(platform).a
+    MIPS := /tmp/mips32-mti-elf/2019.09-03-2/bin/mips-mti-elf-
+    CC = $(MIPS)gcc
+    CXX = $(MIPS)g++
+    AR = $(MIPS)ar
+
+    # MIPS32 flags - soft-float, no FPU (same as UAE4ALL/AtariST)
+    CFLAGS += -EL -march=mips32 -mtune=mips32 -msoft-float
+    CFLAGS += -G0 -mno-abicalls -fno-pic
+    CFLAGS += -ffunction-sections -fdata-sections
+    CFLAGS += -fomit-frame-pointer
+    CFLAGS += -DSF2000 -DNO_THREADS
+    STATIC_LINKING = 1
+else
+    # Unix (for testing)
+    TARGET = $(NAME)_libretro.so
+    CC = gcc
+    CXX = g++
+    CFLAGS += -fPIC
+    LDFLAGS = -shared -lm
+endif
+
+all: $(TARGET)
+
+# Include paths
+CFLAGS += -Isrc -Isrc/include -Isrc/uae_cpu -Isrc/uae_cpu/fpu -Isrc/uae_cpu/fpu/softfloat
+CFLAGS += -Isrc/SF2000
+CFLAGS += -Ilibretro
+
+# Platform defines
+CFLAGS += -D__LIBRETRO__
+CFLAGS += -DROM_PATH_PREFIX=\"./\"
+CFLAGS += -DDATA_PREFIX=\"./data/\"
+CFLAGS += -DSAVE_PREFIX=\"./\"
+
+# Basilisk II specific defines
+CFLAGS += -DFPU_SOFT
+CFLAGS += -DUSE_MAPPED_MEMORY
+
+# Disable features not needed for SF2000
+CFLAGS += -DNO_SOUND
+CFLAGS += -DNO_ZLIB
+
+# Optimization
+ifeq ($(DEBUG), 1)
+    CFLAGS += -O0 -g -DDEBUG
+else
+    CFLAGS += -O3
+endif
+
+CFLAGS += -Wno-unused -Wno-format -Wno-sign-compare -Wno-write-strings
+CFLAGS += -fno-exceptions -fno-rtti -fno-threadsafe-statics
+
+CXXFLAGS = $(CFLAGS)
+
+# Object files - Core Basilisk II emulation
+# NOTE: Generic files include both platform-independent code AND extern declarations
+# SF2000 platform files provide the actual implementations of extern functions
+OBJS = \
+	src/main.o \
+	src/prefs.o \
+	src/prefs_items.o \
+	src/rom_patches.o \
+	src/rsrc_patches.o \
+	src/emul_op.o \
+	src/macos_util.o \
+	src/xpram.o \
+	src/timer.o \
+	src/adb.o \
+	src/serial.o \
+	src/ether.o \
+	src/sony.o \
+	src/disk.o \
+	src/cdrom.o \
+	src/scsi.o \
+	src/video.o \
+	src/audio.o \
+	src/user_strings.o \
+	src/slot_rom.o
+
+# UAE 68000 CPU core (from PSP version)
+OBJS += \
+	src/uae_cpu/basilisk_glue.o \
+	src/uae_cpu/memory.o \
+	src/uae_cpu/newcpu.o \
+	src/uae_cpu/readcpu.o
+
+# Pregenerated CPU tables (from PSP - avoids build68k/gencpu)
+OBJS += \
+	src/SF2000/cpudefs.o \
+	src/SF2000/cpustbl.o \
+	src/SF2000/cpuemu.o
+
+# SoftFloat FPU emulation (integer-only - perfect for SF2000!)
+OBJS += \
+	src/uae_cpu/fpu/fpu_soft.o \
+	src/uae_cpu/fpu/softfloat/softfloat.o
+
+# SF2000 platform-specific files
+OBJS += \
+	src/SF2000/main_sf2000.o \
+	src/SF2000/video_sf2000.o \
+	src/SF2000/audio_sf2000.o \
+	src/SF2000/sys_sf2000.o \
+	src/SF2000/prefs_sf2000.o \
+	src/SF2000/timer_sf2000.o \
+	src/SF2000/clip_sf2000.o \
+	src/SF2000/serial_sf2000.o \
+	src/SF2000/ether_sf2000.o \
+	src/SF2000/scsi_sf2000.o \
+	src/SF2000/xpram_sf2000.o \
+	src/SF2000/user_strings_sf2000.o \
+	src/SF2000/extfs_sf2000.o
+
+# Libretro wrapper
+OBJS += libretro/libretro-basilisk.o
+
+# Build rules
+$(TARGET): $(OBJS)
+ifeq ($(STATIC_LINKING), 1)
+	$(AR) rcs $@ $(OBJS)
+else
+	$(CXX) $(LDFLAGS) -o $@ $(OBJS)
+endif
+
+%.o: %.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+%.o: %.cpp
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+clean:
+	$(RM) $(TARGET) $(OBJS)
+	find . -name "*.o" -type f -delete 2>/dev/null || true
+
+.PHONY: clean all
