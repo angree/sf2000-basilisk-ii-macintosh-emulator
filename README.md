@@ -177,8 +177,6 @@ Required multicore directories:
 ## Version History
 
 - **v035**: Added L/R Zoom feature, removed save states (disk state unreliable)
-- **v034**: Save state improvements (reverted)
-- **v033**: Initial save state support
 - **v032**: L+R instant mode switching with notifications
 - **v030**: Model ID selection
 - **v028**: Player 2 support
@@ -189,7 +187,7 @@ Required multicore directories:
 - **Basilisk II**: Christian Bauer and contributors
 - **SF2000 Port**: Grzegorz Korycki
 - **libretro**: The libretro team
-- **Multicore Framework**: madcock, Trademarked69
+- **Multicore Framework**: kobily, madcock, Trademarked69, tzubertowski
 
 ## License
 
