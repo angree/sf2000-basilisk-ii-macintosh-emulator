@@ -68,6 +68,9 @@ extern int sf2000_opt_modelid;    /* v030: 0=Auto, 1=Mac IIci(5), 2=Quadra 900(1
 /* v017: CPU Speed/Slowdown - get cycles per frame from libretro menu */
 extern "C" int sf2000_get_cycles_per_frame(void);
 
+/* v036: Cycle correction mode - get from libretro menu */
+extern "C" int sf2000_get_cycle_correction(void);
+
 // RAM/ROM pointers (defined in basilisk_glue.cpp)
 extern uint8 *RAMBaseHost;
 extern uint8 *ROMBaseHost;
@@ -423,9 +426,14 @@ bool BasiliskInit(const char *rom_path, const char *disk_path) {
  *        This matches how UAE4ALL/Castaway handle per-frame execution
  *  v017: CPU Speed/Slowdown - cycles per frame adjustable via menu
  *        100%=500000, 90%=450000, ..., 20%=100000 cycles
+ *  v036: Cycle correction modes for smoother frame pacing:
+ *        Adaptive: Track cycle debt, add to next frame's budget
+ *        Smooth: Maintain cycle bank with carryover between frames
  */
 void BasiliskRun(void) {
     static int run_count = 0;
+    static int32 cycle_debt = 0;    /* v036: Debt from previous frame (Adaptive mode) */
+    static int32 cycle_bank = 0;    /* v036: Accumulated cycles (Smooth mode) */
     run_count++;
 
     // Log first 5 frames to see if we're being called
@@ -442,9 +450,35 @@ void BasiliskRun(void) {
     quit_program = false;
     SPCFLAGS_CLEAR(SPCFLAG_BRK);
 
-    // v017: Get cycle count from menu (CPU Speed option)
-    // Lower cycles = slower CPU = more time for rendering
-    int cycles_this_frame = sf2000_get_cycles_per_frame();
+    // v017: Get base cycle count from menu (GFX Boost setting)
+    int base_cycles = sf2000_get_cycles_per_frame();
+    int cycles_this_frame = base_cycles;
+
+    // v036: Apply cycle correction based on mode
+    int correction_mode = sf2000_get_cycle_correction();
+
+    if (correction_mode == 1) {
+        /* Adaptive mode: Add debt from previous frame to catch up
+         * If CPU needed more cycles than budgeted, give extra this frame
+         * Cap at 2x base to prevent runaway acceleration */
+        cycles_this_frame = base_cycles + cycle_debt;
+        if (cycles_this_frame > base_cycles * 2) {
+            cycles_this_frame = base_cycles * 2;
+        }
+        if (cycles_this_frame < base_cycles / 2) {
+            cycles_this_frame = base_cycles / 2;  /* Don't go below half */
+        }
+    } else if (correction_mode == 2) {
+        /* Smooth mode: Maintain a cycle bank that carries over
+         * This prevents bursty execution by smoothing work across frames */
+        cycle_bank += base_cycles;
+        /* Cap bank at 2x base to prevent accumulation during idle */
+        if (cycle_bank > base_cycles * 2) {
+            cycle_bank = base_cycles * 2;
+        }
+        cycles_this_frame = cycle_bank;
+    }
+
     frame_cycles_remaining = cycles_this_frame;
 
     if (run_count <= 5) XLOG("  Calling one_tick...");
@@ -452,12 +486,35 @@ void BasiliskRun(void) {
     // Set up 60Hz interrupt (no longer sets SPCFLAG_BRK)
     one_tick();
 
-    if (run_count <= 5) XLOG("  Calling m68k_do_execute (cycles=%d)...", cycles_this_frame);
+    if (run_count <= 5) XLOG("  Calling m68k_do_execute (cycles=%d, mode=%d)...", cycles_this_frame, correction_mode);
 
     // Execute CPU until cycle counter reaches 0 (sets SPCFLAG_BRK in newcpu.cpp)
     m68k_do_execute();
 
-    if (run_count <= 5) XLOG("  Frame %d done", run_count);
+    // v036: After execution, update correction state
+    if (correction_mode == 1) {
+        /* Adaptive: Calculate debt for next frame
+         * If frame_cycles_remaining is negative, we needed more cycles */
+        if (frame_cycles_remaining < 0) {
+            cycle_debt = -frame_cycles_remaining;  /* Positive debt */
+        } else {
+            cycle_debt = 0;  /* No debt if we had cycles left over */
+        }
+    } else if (correction_mode == 2) {
+        /* Smooth: Update bank with remaining cycles
+         * Negative remaining means we overdrew, positive means surplus */
+        cycle_bank = frame_cycles_remaining;
+        /* Don't let debt accumulate too much */
+        if (cycle_bank < -base_cycles) {
+            cycle_bank = -base_cycles;
+        }
+    } else {
+        /* Off mode: Reset correction state */
+        cycle_debt = 0;
+        cycle_bank = 0;
+    }
+
+    if (run_count <= 5) XLOG("  Frame %d done (remaining=%d, debt=%d, bank=%d)", run_count, frame_cycles_remaining, cycle_debt, cycle_bank);
 }
 
 /*

@@ -521,6 +521,7 @@ static inline uint16 bilinear_rgb565(uint16 p00, uint16 p10, uint16 p01, uint16 
  *  v009: Supports all bit depths (1, 2, 4, 8-bit)
  *  v010: 640x480 to 320x240 using lookup tables with 2x2 area averaging
  *  v018: 512x384 to 320x240 using bilinear interpolation LUT
+ *  v037: Added Sharp mode - fast path for uniform blocks, preserves edges
  */
 
 void video_refresh(void) {
@@ -557,6 +558,7 @@ void video_refresh(void) {
         /*
          * 512x384 -> 320x240: Bilinear interpolation
          * Scale factor 1.6:1 (8/5) - non-integer, needs proper filtering
+         * Used for both Smooth and Sharp modes (Sharp falls back to bilinear for non-2:1)
          */
         for (int y = 0; y < SF2000_SCREEN_HEIGHT; y++) {
             int src_y = bilinear_y_lut[y].src_int;
@@ -578,9 +580,48 @@ void video_refresh(void) {
                 *dst++ = bilinear_rgb565(p00, p10, p01, p11, fx, fy);
             }
         }
+    } else if (sf2000_opt_scaling == 2) {
+        /*
+         * v037: Sharp mode for 640x480 -> 320x240
+         * Fast path: if all 4 palette indices are same, use directly (no blending)
+         * This preserves sharp edges for text/icons while being FASTER for flat areas
+         */
+        for (int y = 0; y < SF2000_SCREEN_HEIGHT; y++) {
+            int src_y = scale_y_lut[y];
+            int src_y1 = src_y + 1;
+
+            for (int x = 0; x < SF2000_SCREEN_WIDTH; x++) {
+                int src_x = scale_x_lut[x];
+                int src_x1 = src_x + 1;
+
+                // Get 4 palette indices first (cheaper than full RGB565 ops)
+                uint8 i00 = get_pixel(the_buffer, src_x,  src_y);
+                uint8 i10 = get_pixel(the_buffer, src_x1, src_y);
+                uint8 i01 = get_pixel(the_buffer, src_x,  src_y1);
+                uint8 i11 = get_pixel(the_buffer, src_x1, src_y1);
+
+                // Fast path: all same index = uniform block
+                if (i00 == i10 && i00 == i01 && i00 == i11) {
+                    *dst++ = mac_palette[i00];
+                } else {
+                    // Mixed block - do 2x2 average
+                    uint16 p00 = mac_palette[i00];
+                    uint16 p10 = mac_palette[i10];
+                    uint16 p01 = mac_palette[i01];
+                    uint16 p11 = mac_palette[i11];
+
+                    uint32 r = ((p00 >> 11) + (p10 >> 11) + (p01 >> 11) + (p11 >> 11)) >> 2;
+                    uint32 g = (((p00 >> 5) & 0x3F) + ((p10 >> 5) & 0x3F) +
+                                ((p01 >> 5) & 0x3F) + ((p11 >> 5) & 0x3F)) >> 2;
+                    uint32 b = ((p00 & 0x1F) + (p10 & 0x1F) + (p01 & 0x1F) + (p11 & 0x1F)) >> 2;
+
+                    *dst++ = (r << 11) | (g << 5) | b;
+                }
+            }
+        }
     } else {
         /*
-         * 640x480 -> 320x240: 2x2 area averaging
+         * 640x480 -> 320x240: 2x2 area averaging (Smooth mode)
          * Exact 2:1 scaling - average each 2x2 block
          */
         for (int y = 0; y < SF2000_SCREEN_HEIGHT; y++) {

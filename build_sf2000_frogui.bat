@@ -34,7 +34,7 @@ wsl -e bash -c "cd '%WSL_PROJECT_PATH%' && find . -name '*.o' -delete 2>/dev/nul
 
 echo.
 echo [2/6] Compiling Basilisk II library...
-wsl -e bash -c "cd '%WSL_PROJECT_PATH%' && export PATH=/opt/mips32-mti-elf/2019.09-03-2/bin:$PATH && make -f Makefile.libretro clean platform=sf2000 2>/dev/null; make -f Makefile.libretro platform=sf2000 -j4"
+wsl -e bash -c "cd '%WSL_PROJECT_PATH%' && export PATH=/opt/mips32-mti-elf/2019.09-03-2/bin:/tmp/mips32-mti-elf/2019.09-03-2/bin:$PATH && make -f Makefile.libretro clean platform=sf2000 2>/dev/null; make -f Makefile.libretro platform=sf2000 -j4"
 
 if %errorlevel% neq 0 (
     echo.
@@ -52,7 +52,7 @@ if not exist "%PROJECT_DIR%basilisk_libretro_sf2000.a" (
 
 echo.
 echo [3/6] Building multicore support files...
-wsl -e bash -c "cd '%WSL_MULTICORE%' && export PATH=/opt/mips32-mti-elf/2019.09-03-2/bin:$PATH && make -C libs/libretro-common 2>/dev/null || true"
+wsl -e bash -c "cd '%WSL_MULTICORE%' && export PATH=/opt/mips32-mti-elf/2019.09-03-2/bin:/tmp/mips32-mti-elf/2019.09-03-2/bin:$PATH && make -C libs/libretro-common 2>/dev/null || true"
 
 echo.
 echo [4/6] Copying multicore linker files...

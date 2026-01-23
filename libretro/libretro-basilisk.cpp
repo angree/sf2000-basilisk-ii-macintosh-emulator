@@ -3,7 +3,7 @@
  */
 
 /* ===== VERSION - CHANGE ONLY HERE ===== */
-#define BASILISK_VERSION "v033"
+#define BASILISK_VERSION "v038"
 /* ======================================= */
 
 /*
@@ -13,6 +13,10 @@
  * (C) 2024 - SF2000 port
  * Original Basilisk II (C) 1997-2005 Christian Bauer
  *
+ * v038: RMB Mode option - Cmd+LMB (Warcraft 2) or Opt+LMB (Settlers 2)
+ * v037: Menu reorganized with section headers, Sharp scaling mode, L+R toggle fix in zoom
+ * v036: Cycle Correction modes (Adaptive/Smooth) for smoother frame pacing
+ * v035: L/R Zoom mode with pan support, removed unreliable save states
  * v033: Save states support - full CPU/FPU/RAM/XPRAM/Timer/ADB state serialization
  * v032: L+R instant toggle mouse/keyboard mode with 2-sec notification
  * v031: Fixed CPU detection - explicitly write CPUFlag to low memory $12F
@@ -229,7 +233,7 @@ static const unsigned char font5x7[] = {
 
 /* Config file magic and version */
 #define CONFIG_MAGIC 0x4D414342  /* "MACB" */
-#define CONFIG_VERSION 6  /* v035: added zoom_mode, backwards compatible */
+#define CONFIG_VERSION 8  /* v038: added rmb_mode */
 
 /* Global config structure */
 typedef struct {
@@ -264,6 +268,10 @@ typedef struct {
     int32_t modelid;
     /* v035: Zoom mode (0=off, 1=4px, 2=8px, 3=16px, 4=32px) */
     int32_t zoom_mode;
+    /* v036: Cycle correction (0=off, 1=adaptive, 2=smooth) */
+    int32_t cycle_correction;
+    /* v038: RMB emulation mode (0=Cmd+LMB, 1=Opt+LMB) */
+    int32_t rmb_mode;
 } GameConfig;
 
 /* Extract game name from path (without extension) */
@@ -375,7 +383,9 @@ static int opt_ram_size = 1;       /* 0=4MB, 1=8MB, 2=16MB, 3=32MB (v025) */
 static int opt_start_menu_game = 0; /* 0=no menu on start, 1=show menu */
 static int opt_input_mode = 0;     /* 0=mouse, 1=keyboard */
 static int opt_input_mode_p2 = 1;  /* v028: P2 mode: 0=keyboard only (mouse exclusive to P1) */
+static int opt_rmb_mode = 0;       /* v038: RMB emulation: 0=Cmd+LMB (W2), 1=Opt+LMB (S2) */
 static int opt_gfx_boost = 9;      /* v025: Default to Boost 10 for 68020 (index 9 = 50000 cycles) */
+static int opt_cycle_correction = 0; /* v036: 0=off, 1=adaptive, 2=smooth */
 static int opt_spu_enabled = 1;    /* v026: SPU audio ON by default - freeze fixed! */
 static int opt_timing = 1;         /* v021: 0=NTSC 60Hz, 1=PAL 50Hz (default PAL for EU games) */
 static int opt_modelid = 0;        /* v030: 0=Auto, 1=Mac IIci (5), 2=Quadra 900 (14), 3=Quadra 650 (17) */
@@ -448,35 +458,43 @@ typedef struct {
 static int menu_scroll = 0;
 #define MENU_VISIBLE_ITEMS 12  /* v023: Max scrollable items visible (taller menu) */
 
-/* v028: Menu items - NO title row (header is drawn separately, non-scrolling)
+/* v037: Menu items - reorganized with section headers
  * Type 0=option, 1=separator, 2=action, 3=keymap (opens OSK) */
 static MenuItem menu_items[] = {
-    {"[R] Resolution", 0, &opt_resolution, 0, 1},  /* 0 */
-    {"[R] Scaling", 0, &opt_scaling, 0, 1},        /* 1 */
-    {"L/R Zoom", 0, &opt_zoom_mode, 0, 4},          /* 2: v035 zoom 0=off,1=4px,2=8px,3=16px,4=32px */
-    {"Frameskip", 0, &opt_frameskip, 0, 5},        /* 3 */
-    {"Show FPS", 0, &opt_show_fps, 0, 1},          /* 4 */
-    {"CPU Meter", 0, &opt_cpu_meter, 0, 1},        /* 5 */
-    {"Mouse Speed", 0, &opt_mouse_speed, 0, 12},   /* 6 */
-    {"P1 Input Mode", 0, &opt_input_mode, 0, 1},   /* 7: P1 mouse/keyboard */
-    {"P2 Input Mode", 0, &opt_input_mode_p2, 0, 1},/* 8: P2 keyboard only */
-    {"GFX Boost", 0, &opt_gfx_boost, 0, 13},       /* 9: GFX boost 1-14 */
-    {"SPU Audio", 0, &opt_spu_enabled, 0, 1},      /* 10: SPU on/off */
+    /* === VIDEO === */
+    {"---VIDEO---", 1, NULL, 0, 0},                /* 0: section header */
+    {"[R] Resolution", 0, &opt_resolution, 0, 1},  /* 1 */
+    {"[R] Scaling", 0, &opt_scaling, 0, 2},        /* 2: v037 0=nearest,1=smooth,2=sharp */
+    {"L/R Zoom", 0, &opt_zoom_mode, 0, 4},         /* 3: v035 zoom 0=off,1=4px,2=8px,3=16px,4=32px */
+    {"Frameskip", 0, &opt_frameskip, 0, 5},        /* 4 */
+    {"Show FPS", 0, &opt_show_fps, 0, 1},          /* 5 */
+    {"CPU Meter", 0, &opt_cpu_meter, 0, 1},        /* 6 */
+    /* === CPU === */
+    {"---CPU---", 1, NULL, 0, 0},                  /* 7: section header */
+    {"[R] CPU Type", 0, &opt_cpu_type, 0, 2},      /* 8 */
+    {"[R] Model ID", 0, &opt_modelid, 0, 3},       /* 9: v030 Model ID */
+    {"[R] RAM Size", 0, &opt_ram_size, 0, 3},      /* 10: v025 added 32MB */
     {"[R] Timing", 0, &opt_timing, 0, 1},          /* 11: PAL/NTSC timing */
-    {"---", 1, NULL, 0, 0},                        /* 12: separator */
-    {"[R] CPU Type", 0, &opt_cpu_type, 0, 2},      /* 13 */
-    {"[R] Model ID", 0, &opt_modelid, 0, 3},       /* 14: v030 Model ID */
-    {"[R] RAM Size", 0, &opt_ram_size, 0, 3},      /* 15: v025 added 32MB */
-    {"---", 1, NULL, 0, 0},                        /* 16: separator */
-    {"P1 Keys...", 3, NULL, 0, 0},                 /* 17: P1 keymap submenu */
-    {"P2 Keys...", 3, NULL, 1, 0},                 /* 18: P2 keymap submenu */
-    {"---", 1, NULL, 0, 0},                        /* 19: separator */
-    {"Always Start Menu", 0, &opt_always_start_menu, 0, 1},  /* 20: global */
-    {"Start Menu (Game)", 0, &opt_start_menu_game, 0, 1},    /* 21: per-game */
-    {"---", 1, NULL, 0, 0},                        /* 22: separator */
-    {"Save Settings", 2, NULL, 0, 0},              /* 23: action */
+    {"GFX Boost", 0, &opt_gfx_boost, 0, 13},       /* 12: GFX boost 1-14 */
+    {"Cycle Correct", 0, &opt_cycle_correction, 0, 2}, /* 13: v036 0=off,1=adaptive,2=smooth */
+    /* === AUDIO === */
+    {"---AUDIO---", 1, NULL, 0, 0},                /* 14: section header */
+    {"SPU Audio", 0, &opt_spu_enabled, 0, 1},      /* 15: SPU on/off */
+    /* === INPUT === */
+    {"---INPUT---", 1, NULL, 0, 0},                /* 16: section header */
+    {"P1 Input Mode", 0, &opt_input_mode, 0, 1},   /* 17: P1 mouse/keyboard */
+    {"P2 Input Mode", 0, &opt_input_mode_p2, 0, 1},/* 18: P2 keyboard only */
+    {"Mouse Speed", 0, &opt_mouse_speed, 0, 12},   /* 19 */
+    {"RMB Mode", 0, &opt_rmb_mode, 0, 1},          /* 20: v038 0=Cmd+LMB, 1=Opt+LMB */
+    {"P1 Keys...", 3, NULL, 0, 0},                 /* 21: P1 keymap submenu */
+    {"P2 Keys...", 3, NULL, 1, 0},                 /* 22: P2 keymap submenu */
+    /* === CONFIG === */
+    {"---CONFIG---", 1, NULL, 0, 0},               /* 23: section header */
+    {"Always Start Menu", 0, &opt_always_start_menu, 0, 1},  /* 24: global */
+    {"Start Menu (Game)", 0, &opt_start_menu_game, 0, 1},    /* 25: per-game */
+    {"Save Settings", 2, NULL, 0, 0},              /* 26: action */
 };
-#define MENU_ITEM_COUNT 24
+#define MENU_ITEM_COUNT 27
 
 /* v021: Key mapping submenu state */
 static int keymap_menu_active = 0;
@@ -555,6 +573,8 @@ static void SaveGameConfig(void) {
     cfg.input_mode_p2 = opt_input_mode_p2;  /* v028: P2 input mode */
     cfg.modelid = opt_modelid;  /* v030: Model ID */
     cfg.zoom_mode = opt_zoom_mode;  /* v035: Zoom mode */
+    cfg.cycle_correction = opt_cycle_correction;  /* v036: Cycle correction */
+    cfg.rmb_mode = opt_rmb_mode;  /* v038: RMB emulation mode */
 
     FILE *f = fopen(game_config_path, "wb");
     if (f) {
@@ -579,8 +599,8 @@ static int LoadGameConfig(void) {
         size_t bytes_read = fread(&cfg, 1, sizeof(cfg), f);
         fclose(f);
 
-        /* v035: Accept config versions 3-6 for backwards compatibility */
-        if (cfg.magic == CONFIG_MAGIC && (cfg.version >= 3 && cfg.version <= 6)) {
+        /* v036: Accept config versions 3-7 for backwards compatibility */
+        if (cfg.magic == CONFIG_MAGIC && (cfg.version >= 3 && cfg.version <= 7)) {
             opt_resolution = cfg.resolution;
             opt_scaling = cfg.scaling;
             opt_frameskip = cfg.frameskip;
@@ -617,6 +637,18 @@ static int LoadGameConfig(void) {
             } else {
                 opt_zoom_mode = 0;  /* Default: off */
             }
+            /* v036: Cycle correction - default to off if old config */
+            if (cfg.version >= 7) {
+                opt_cycle_correction = cfg.cycle_correction;
+            } else {
+                opt_cycle_correction = 0;  /* Default: off */
+            }
+            /* v038: RMB mode - default to Cmd+LMB if old config */
+            if (cfg.version >= 8) {
+                opt_rmb_mode = cfg.rmb_mode;
+            } else {
+                opt_rmb_mode = 0;  /* Default: Cmd+LMB */
+            }
             XLOG("Loaded game config v%d: %s", cfg.version, game_config_path);
             return 1;
         }
@@ -632,13 +664,19 @@ int sf2000_opt_ram_size = 1;  /* 0=4MB, 1=8MB, 2=16MB, 3=32MB */
 int sf2000_opt_gfx_boost = 0;  /* v019: 0=boost1 (100%), ..., 9=boost10 (10%) */
 int sf2000_opt_timing = 1;     /* v021: 0=NTSC 60Hz, 1=PAL 50Hz */
 int sf2000_opt_modelid = 0;    /* v030: 0=Auto, 1=Mac IIci (5), 2=Quadra 900 (14), 3=Quadra 650 (17) */
+int sf2000_opt_cycle_correction = 0;  /* v036: 0=off, 1=adaptive, 2=smooth */
 
 /* Export GFX boost cycles for main_sf2000.cpp */
 extern "C" int sf2000_get_cycles_per_frame(void) {
     return gfx_boost_cycles[opt_gfx_boost];
 }
 
-/* Get value string for menu item - v035: indices updated for L+R Zoom */
+/* v036: Export cycle correction mode for main_sf2000.cpp */
+extern "C" int sf2000_get_cycle_correction(void) {
+    return opt_cycle_correction;
+}
+
+/* Get value string for menu item - v037: indices updated for reorganized menu */
 static const char* GetValueString(int idx) {
     static char buf[32];
     MenuItem *item = &menu_items[idx];
@@ -646,23 +684,25 @@ static const char* GetValueString(int idx) {
 
     int val = *item->value;
     switch(idx) {
-        case 0: return val ? "640x480" : "512x384";   /* Resolution */
-        case 1: return val ? "LUT" : "Nearest";       /* Scaling */
-        case 2: /* v035: L+R Zoom */
+        case 1: return val ? "640x480" : "512x384";   /* Resolution */
+        case 2: /* v037: Scaling - Nearest/Smooth/Sharp */
+            return val==0 ? "Nearest" : val==1 ? "Smooth" : "Sharp";
+        case 3: /* v035: L/R Zoom */
             return val==0 ? "Off" : val==1 ? "4px" : val==2 ? "8px" : val==3 ? "16px" : "32px";
-        case 4: case 5: case 20: case 21: return val ? "ON" : "OFF";  /* Show FPS, CPU Meter, menu opts */
-        case 6: snprintf(buf, sizeof(buf), "x%d", mouse_speed_table[val]); return buf;  /* Mouse Speed */
-        case 7: return val ? "Keyboard" : "Mouse";    /* P1 Input Mode */
-        case 8: return val ? "Keyboard" : "Mouse";    /* P2 Input Mode */
-        case 9: /* GFX Boost 1-14 */
+        case 5: case 6: case 15: case 24: case 25: return val ? "ON" : "OFF";  /* Show FPS, CPU Meter, SPU, menu opts */
+        case 8: return val==0 ? "68020" : val==1 ? "68030" : "68040";   /* CPU Type */
+        case 9: /* Model ID */
+            return val==0 ? "Auto" : val==1 ? "Mac IIci" : val==2 ? "Quadra 900" : "Quadra 650";
+        case 10: return val==0 ? "4 MB" : val==1 ? "8 MB" : val==2 ? "16 MB" : "32 MB";  /* RAM Size */
+        case 11: return val ? "PAL 50Hz" : "NTSC 60Hz";  /* Timing */
+        case 12: /* GFX Boost 1-14 */
             snprintf(buf, sizeof(buf), "%d", val + 1);
             return buf;
-        case 10: return val ? "ON" : "OFF";           /* SPU Audio */
-        case 11: return val ? "PAL 50Hz" : "NTSC 60Hz";  /* Timing */
-        case 13: return val==0 ? "68020" : val==1 ? "68030" : "68040";   /* CPU Type */
-        case 14: /* Model ID */
-            return val==0 ? "Auto" : val==1 ? "Mac IIci" : val==2 ? "Quadra 900" : "Quadra 650";
-        case 15: return val==0 ? "4 MB" : val==1 ? "8 MB" : val==2 ? "16 MB" : "32 MB";  /* RAM Size */
+        case 13: /* Cycle Correction */
+            return val==0 ? "Off" : val==1 ? "Adaptive" : "Smooth";
+        case 17: case 18: return val ? "Keyboard" : "Mouse";  /* P1/P2 Input Mode */
+        case 19: snprintf(buf, sizeof(buf), "x%d", mouse_speed_table[val]); return buf;  /* Mouse Speed */
+        case 20: return val ? "Opt+LMB" : "Cmd+LMB";  /* v038: RMB Mode */
         default: snprintf(buf, sizeof(buf), "%d", val); return buf;
     }
 }
@@ -748,8 +788,8 @@ static void DrawMenu(uint16_t *fb) {
                 const char *val = GetValueString(i);
                 int val_x = menu_x + menu_w - 10 - (int)strlen(val) * 6;
                 uint16_t val_color = color;
-                /* GFX Boost is index 9, extreme values are 10-13 (levels 11-14) */
-                if (i == 9 && item->value && *item->value >= GFX_BOOST_EXTREME_START) {
+                /* GFX Boost is index 12, extreme values are 10-13 (levels 11-14) */
+                if (i == 12 && item->value && *item->value >= GFX_BOOST_EXTREME_START) {
                     val_color = COLOR_RED;
                 }
                 DrawText(fb, val_x, y, val, val_color);
@@ -817,10 +857,10 @@ static int HandleMenuInput(void) {
             if (*item->value < item->min_val) *item->value = item->max_val;
         }
         /* v028: Mouse exclusivity - only one pad can have mouse mode */
-        if (menu_sel == 6 && opt_input_mode == 0) {  /* P1 set to Mouse */
+        if (menu_sel == 17 && opt_input_mode == 0) {  /* P1 set to Mouse */
             opt_input_mode_p2 = 1;  /* Force P2 to Keyboard */
         }
-        if (menu_sel == 7 && opt_input_mode_p2 == 0) {  /* P2 set to Mouse */
+        if (menu_sel == 18 && opt_input_mode_p2 == 0) {  /* P2 set to Mouse */
             opt_input_mode = 1;  /* Force P1 to Keyboard */
         }
     }
@@ -866,6 +906,7 @@ static int HandleMenuInput(void) {
         sf2000_opt_gfx_boost = opt_gfx_boost;
         sf2000_opt_timing = opt_timing;
         sf2000_opt_modelid = opt_modelid;  /* v030: Model ID */
+        sf2000_opt_cycle_correction = opt_cycle_correction;  /* v036: Cycle correction */
 
         /* Sync SPU enabled to audio module */
         sf2000_audio_set_enabled(opt_spu_enabled != 0);
@@ -1815,29 +1856,42 @@ static void poll_input(void) {
     /* Sync input mode from menu option */
     sf2000_input_mode = opt_input_mode;
 
-    /* v035: Zoom mode handling
+    /* v037: L+R toggle and zoom handling - both work together
+     * L+R pressed together = toggle mouse/keyboard mode (always works)
      * When zoom is enabled (opt_zoom_mode > 0):
-     * - L toggles zoom in/out (on press)
-     * - R + DPAD pans the zoomed view
-     * - L and R don't trigger normal keymap functions
-     * - DPAD doesn't work while R is held
-     * When zoom is disabled (opt_zoom_mode == 0):
-     * - L+R toggles input mode (original behavior) */
+     * - L alone toggles zoom in/out
+     * - R + DPAD pans the zoomed view */
     static int prev_l_zoom = 0;
+    static int prev_l_for_lr = 0;  /* Track L state for L+R detection */
+    static int prev_r_for_lr = 0;  /* Track R state for L+R detection */
     int zoom_r_held = 0;  /* Track if R is being used for zoom pan */
+    int lr_toggle_triggered = 0;  /* Track if L+R was triggered this frame */
 
-    if (opt_zoom_mode > 0) {
-        /* === ZOOM MODE ENABLED === */
+    /* v037: L+R toggle - works regardless of zoom mode
+     * Detect when BOTH L and R become pressed together */
+    int cur_lr_both = (cur_l && cur_r) ? 1 : 0;
+    if (cur_lr_both && !prev_lr_both) {
+        /* L+R just pressed together - toggle mode */
+        opt_input_mode = !opt_input_mode;
+        sf2000_input_mode = opt_input_mode;
+        /* Show notification */
+        snprintf(notification_text, sizeof(notification_text),
+                 sf2000_input_mode ? "Keyboard Mode" : "Mouse Mode");
+        notification_timer = NOTIFICATION_FRAMES;
+        XLOG("Input mode: %s", sf2000_input_mode ? "KEYBOARD" : "MOUSE");
+        lr_toggle_triggered = 1;
+    }
+    prev_lr_both = cur_lr_both;
+
+    /* v037: Zoom mode handling - only if L+R wasn't triggered */
+    if (opt_zoom_mode > 0 && !lr_toggle_triggered) {
         int step = zoom_step_table[opt_zoom_mode];
 
-        /* L toggles zoom in/out (on press edge) */
-        if (cur_l && !prev_l_zoom) {
+        /* L alone (without R) toggles zoom in/out */
+        if (cur_l && !prev_l_zoom && !cur_r) {
             zoom_active = !zoom_active;
             if (zoom_active) {
                 /* Entering zoom - center the view */
-                /* Mac screen is MAC_SCREEN_WIDTH x MAC_SCREEN_HEIGHT
-                 * SF2000 is 320x240, so zoomed view shows 320x240 of Mac screen
-                 * Center: offset = (mac_size - sf2000_size) / 2 */
                 extern int sf2000_opt_resolution;
                 int mac_w = sf2000_opt_resolution ? 640 : 512;
                 int mac_h = sf2000_opt_resolution ? 480 : 384;
@@ -1852,8 +1906,8 @@ static void poll_input(void) {
         }
         prev_l_zoom = cur_l;
 
-        /* R + DPAD pans the zoomed view */
-        if (cur_r && zoom_active) {
+        /* R + DPAD pans the zoomed view (only when zoomed and R held without L) */
+        if (cur_r && !cur_l && zoom_active) {
             zoom_r_held = 1;  /* Block normal R and DPAD functions */
             extern int sf2000_opt_resolution;
             int mac_w = sf2000_opt_resolution ? 640 : 512;
@@ -1872,20 +1926,6 @@ static void poll_input(void) {
             if (zoom_offset_x > max_x) zoom_offset_x = max_x;
             if (zoom_offset_y > max_y) zoom_offset_y = max_y;
         }
-    } else {
-        /* === ZOOM MODE DISABLED - original L+R toggle behavior === */
-        int cur_lr_both = (cur_l && cur_r) ? 1 : 0;
-        if (cur_lr_both && !prev_lr_both) {
-            /* L+R just pressed together - toggle mode */
-            opt_input_mode = !opt_input_mode;
-            sf2000_input_mode = opt_input_mode;
-            /* Show notification */
-            snprintf(notification_text, sizeof(notification_text),
-                     sf2000_input_mode ? "Keyboard Mode" : "Mouse Mode");
-            notification_timer = NOTIFICATION_FRAMES;
-            XLOG("Input mode: %s", sf2000_input_mode ? "KEYBOARD" : "MOUSE");
-        }
-        prev_lr_both = cur_lr_both;
     }
 
     /* v035: Skip normal input if R is held for zoom pan */
@@ -1920,31 +1960,33 @@ static void poll_input(void) {
             mouse_a_lmb_pressed = 0;
         }
 
-        /* v030: B = Command + LMB click (RMB emulation for Mac apps)
-         * Fixed timing: Command must be held before mouse click for Mac to recognize it.
-         * State machine: 0=idle, 1=cmd_held_waiting, 2=cmd+click_active */
-        static int cmd_click_state = 0;
+        /* v038: B = Modifier + LMB click (RMB emulation for Mac apps)
+         * opt_rmb_mode: 0 = Command+LMB (Warcraft 2), 1 = Option+LMB (Settlers 2)
+         * Fixed timing: Modifier must be held before mouse click for Mac to recognize it.
+         * State machine: 0=idle, 1=mod_held_waiting, 2=mod+click_active */
+        static int rmb_click_state = 0;
+        int rmb_modifier = opt_rmb_mode ? MAC_KEY_OPTION : MAC_KEY_COMMAND;
         if (cur_b) {
-            if (cmd_click_state == 0) {
-                /* B just pressed - hold Command first */
-                ADBKeyDown(MAC_KEY_COMMAND);
-                cmd_click_state = 1;  /* Wait one frame */
-            } else if (cmd_click_state == 1) {
-                /* Command held for one frame - now click */
+            if (rmb_click_state == 0) {
+                /* B just pressed - hold modifier first */
+                ADBKeyDown(rmb_modifier);
+                rmb_click_state = 1;  /* Wait one frame */
+            } else if (rmb_click_state == 1) {
+                /* Modifier held for one frame - now click */
                 ADBMouseDown(0);
-                cmd_click_state = 2;  /* Now in cmd+click mode */
+                rmb_click_state = 2;  /* Now in mod+click mode */
             }
             /* state 2 = keep holding */
         } else {
-            if (cmd_click_state == 2) {
-                /* B released - release mouse then command */
+            if (rmb_click_state == 2) {
+                /* B released - release mouse then modifier */
                 ADBMouseUp(0);
-                ADBKeyUp(MAC_KEY_COMMAND);
-            } else if (cmd_click_state == 1) {
-                /* B released before click happened - release command */
-                ADBKeyUp(MAC_KEY_COMMAND);
+                ADBKeyUp(rmb_modifier);
+            } else if (rmb_click_state == 1) {
+                /* B released before click happened - release modifier */
+                ADBKeyUp(rmb_modifier);
             }
-            cmd_click_state = 0;
+            rmb_click_state = 0;
         }
 
         /* X = p1_keymap[2] (configurable) */
